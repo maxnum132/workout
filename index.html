@@ -127,6 +127,8 @@ tr.done .chk svg{stroke:#fff}
 .fold .ed{font-size:12px;color:var(--accent);font-weight:600}
 .ex.folded{padding:11px 14px}
 .unfold{margin-left:auto;font-size:12px;color:var(--accent);background:none;border:0;font-weight:600;padding:2px 0 2px 8px}
+.chiprow{display:flex;gap:6px;flex-wrap:wrap;justify-self:start;max-width:100%}
+.planchip.quick{color:var(--accent);border-color:var(--accent-soft)}
 .planchip{justify-self:start;border:1px solid var(--line);background:var(--surface);border-radius:99px;padding:3px 12px;font-size:12.5px;font-weight:600;color:var(--muted);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .banner{display:grid;gap:6px;background:var(--warn-soft);border-radius:10px;padding:10px 12px;font-size:13px}
 .banner b{color:var(--warn)}
@@ -305,11 +307,30 @@ const DEFAULT_P={
  6:null
 };
 const clone=o=>JSON.parse(JSON.stringify(o));
+// built-in second plan for exam season: 4 days, the 3 main lifts of each day, 3 sets, same weights (~25 min)
+const EXAM_ID='exam',EXAM_NAME='ตารางช่วงใกล้สอบ',MAIN_DEFAULT_NAME='V-shape 5 วัน';
+const EXAM_DAYS={0:['ขา A (ช่วงสอบ)','ขา A',['goblet','bss','slrdl'],'ย่ำเท้า 1 นาที → Bodyweight Squat 10 ครั้ง → Hip Hinge 10 ครั้ง'],
+  1:['Push (ช่วงสอบ)','Push',['incline','ohp','lateral'],'หมุนไหล่ 20 ครั้ง → Push-up 10 ครั้ง → Incline Press เบาๆ 1 เซต'],
+  2:['Pull (ช่วงสอบ)','Pull',['pullup','negpull','row'],'หมุนไหล่ → Dead Hang 20 วิ → Scapular Pull-up 8 ครั้ง'],
+  4:['ขา B (ช่วงสอบ)','ขา B',['rdl','hipthrust','lateral'],'Glute Bridge 15 ครั้ง → Hip Hinge 10 ครั้ง → หมุนไหล่']};
+function examDay(d,from){
+  const x=EXAM_DAYS[d];if(!x)return null;
+  const mine=from&&from.days&&from.days[d]&&from.days[d].ex||[];
+  return {name:x[0],short:x[1],warm:'2–3 นาที: '+x[3],ex:x[2].map(id=>Object.assign(clone(mine.find(e=>e.id===id)||DEFAULT_P[d].ex.find(e=>e.id===id)),{s:3}))};
+}
+// from = the normal plan, so weights and cues he edited there carry over
+function examPlan(from){const days={};for(const d in EXAM_DAYS)days[d]=examDay(+d,from);return {name:EXAM_NAME,days}}
+// the built-in version of a day for the plan in use ("คืนค่าเดิม")
+function defDay(d){
+  if(PL.active===EXAM_ID)return examDay(d);
+  if(!DEFAULT_P[d])return null;
+  const day=clone(DEFAULT_P[d]);day.warm=day.warm.replace(/^วอร์ม 5 นาที: /,'');return day;
+}
 // the self-hosted copy has a web manifest in its <head>; the claude.ai artifact does not
 const STANDALONE=!!document.querySelector('link[rel="manifest"]');
 let P={};
 // PL: every saved plan; P: the 7 days of the active one (null = rest day)
-let PL={active:'main',list:{}};
+let PL={active:'main',list:{},seed:[]};
 const EXNAME={};
 function rebuildExName(){
   for(const k in EXNAME)delete EXNAME[k];
@@ -362,7 +383,8 @@ function migratePullups(){
 }
 function applyProgram(){
   const raw=S.config&&S.config.plans;
-  PL={active:'main',list:{}};
+  PL={active:'main',list:{},seed:[]};
+  if(raw&&Array.isArray(raw.seed))PL.seed=raw.seed.filter(okKey).slice(0,20);
   if(raw&&raw.list&&typeof raw.list==='object'){
     for(const [id,pl] of Object.entries(raw.list)){
       if(!okKey(id)||!pl||typeof pl!=='object')continue;
@@ -371,7 +393,16 @@ function applyProgram(){
     }
     PL.active=PL.list[raw.active]?raw.active:Object.keys(PL.list)[0];
   }
-  if(Object.keys(PL.list).length&&migratePullups())S.config.plans={active:PL.active,list:clone(PL.list),updated:Date.now()},queueSave('config','plans');
+  if(Object.keys(PL.list).length){
+    let dirty=migratePullups();
+    // add the exam-season plan once; if it is deleted later it stays deleted
+    if(!PL.seed.includes(EXAM_ID)){
+      if(!PL.list[EXAM_ID])PL.list[EXAM_ID]=examPlan(PL.list.main||PL.list[PL.active]);
+      if(PL.list.main&&PL.list.main.name===MAIN_DEFAULT_NAME)PL.list.main.name='ตารางปกติ';
+      PL.seed.push(EXAM_ID);dirty=true;
+    }
+    if(dirty)S.config.plans={active:PL.active,list:clone(PL.list),seed:PL.seed.slice(),updated:Date.now()},queueSave('config','plans');
+  }
   if(!Object.keys(PL.list).length){
     // first run: the built-in program, plus per-day edits saved by the older single-plan version
     const legacy=(S.config&&S.config.program&&S.config.program.days)||{};
@@ -381,12 +412,12 @@ function applyProgram(){
       days[d]=clone(DEFAULT_P[d]);days[d].warm=days[d].warm.replace(/^วอร์ม 5 นาที: /,'');
       if(Array.isArray(legacy[d])){const ex=legacy[d].map(cleanEx).filter(Boolean);if(ex.length)days[d].ex=ex}
     }
-    PL.list={main:{name:'V-shape 5 วัน',days}};PL.active='main';
+    PL.list={main:{name:'ตารางปกติ',days},[EXAM_ID]:examPlan()};PL.active='main';PL.seed=[EXAM_ID];
   }
   P={};for(let d=0;d<7;d++)P[d]=PL.list[PL.active].days[d]||null;
   rebuildExName();
 }
-function savePlans(){S.config.plans={active:PL.active,list:clone(PL.list),updated:Date.now()};queueSave('config','plans');applyProgram()}
+function savePlans(){S.config.plans={active:PL.active,list:clone(PL.list),seed:PL.seed.slice(),updated:Date.now()};queueSave('config','plans');applyProgram()}
 
 /* ---------- utils ---------- */
 const $=s=>document.querySelector(s);
@@ -604,7 +635,13 @@ function renderDays(){
     return '<button class="day'+(p?'':' rest')+(i===todayDow?' today':'')+'" data-dow="'+i+'" aria-pressed="'+(st.tab==='train'&&st.dow===i)+'">'+(did?'<span class="dot" aria-label="ฝึกแล้วสัปดาห์นี้"></span>':'')+d+'<small>'+esc(lbl)+'</small></button>';
   }).join('');
 }
-function planChip(){return '<button class="planchip" data-plans>ตาราง: '+esc(PL.list[PL.active].name)+' ▾</button>'}
+function planChip(){
+  const chip='<button class="planchip" data-plans>ตาราง: '+esc(PL.list[PL.active].name)+' ▾</button>';
+  // one-tap switch between the normal plan and the exam-season plan
+  const other=PL.active===EXAM_ID?(PL.list.main?'main':null):(PL.list[EXAM_ID]?EXAM_ID:null);
+  if(!other)return chip;
+  return '<div class="chiprow">'+chip+'<button class="planchip quick" data-plquick="'+other+'">⇄ '+esc(PL.list[other].name)+'</button></div>';
+}
 function deloadHtml(){
   const d=deloadInfo();
   if(d.active)return '<div class="banner"><b>สัปดาห์ Deload</b><span>เซตลดเหลือครึ่งหนึ่งทั้งสัปดาห์ ใช้น้ำหนักเดิมหรือเบาลงราว 10% ไม่ต้องเล่นถึงหมดแรง</span><div class="edbar"><button class="btn small ghost" data-dlstop>ยกเลิก Deload</button></div></div>';
@@ -715,7 +752,7 @@ function doWeek(c){
 /* ---------- program editor ---------- */
 function renderEditor(){
   const ed=st.edit;
-  const custom=!ed.isNew&&!!DEFAULT_P[ed.dow];
+  const custom=!ed.isNew&&!!defDay(ed.dow);
   let h='<div class="plan"><div class="ptop"><h1>'+(ed.isNew?'สร้างโปรแกรม':'แก้ตาราง')+' · วัน'+DAYFULL[ed.dow]+'</h1></div><div class="note">ชุด: '+esc(PL.list[PL.active].name)+' · เปลี่ยนชื่อท่าได้ ประวัติยังต่อเนื่อง · ลบท่าแล้วบันทึกเก่ายังอยู่</div></div><div class="list">';
   h+='<section class="ex edcard"><label class="edfull" for="eh-name">ชื่อโปรแกรมของวันนี้<input id="eh-name" data-h="name" maxlength="60" value="'+esc(ed.name)+'" placeholder="เช่น Push · อก + ไหล่"></label><label class="edfull" for="eh-short">ชื่อย่อ (แสดงบนแถบวัน)<input id="eh-short" data-h="short" maxlength="12" value="'+esc(ed.short)+'" placeholder="เช่น Push"></label><label class="edfull" for="eh-warm">วอร์มอัพ<textarea id="eh-warm" data-h="warm" rows="2" placeholder="ไม่ใส่ก็ได้">'+esc(ed.warm)+'</textarea></label></section>';
   ed.ex.forEach((e,i)=>{
@@ -760,7 +797,7 @@ function saveEditor(){
 }
 function resetEditor(){
   const d=st.edit.dow;
-  if(DEFAULT_P[d]){const day=clone(DEFAULT_P[d]);day.warm=day.warm.replace(/^วอร์ม 5 นาที: /,'');PL.list[PL.active].days[d]=day;savePlans()}
+  const day=defDay(d);if(day){PL.list[PL.active].days[d]=day;savePlans()}
   st.edit=null;render();scrollTo(0,0);
 }
 const exDoneCount=(s,id)=>((s&&s.sets&&s.sets[id])||[]).filter(x=>x&&x.d).length;
@@ -1054,6 +1091,7 @@ $('#main').addEventListener('click',ev=>{
   const B=a=>{const el=T('['+a+']');return el?el.getAttribute(a):null};
   let v;
   if(T('[data-plans]')){st.plans={};st.edit=null;st.swapFor=null;render();scrollTo(0,0);return}
+  if((v=B('data-plquick'))&&PL.list[v]){PL.active=v;savePlans();st.edit=null;st.swapFor=null;st.sheet=false;renderDays();render();scrollTo(0,0);return}
   if(T('[data-newday]')){st.edit={dow:st.dow,isNew:true,name:'',short:'',warm:'',ex:[]};render();scrollTo(0,0);return}
   // "วันนี้เป็นยังไง" popup
   if(T('[data-tstart]')){const s=getSession(true);if(!s.t0){s.t0=Date.now();s.updated=s.t0;queueSave('sessions',sKey())}reTrain();return}

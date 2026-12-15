@@ -1,6 +1,6 @@
 // Offline support. The page itself: network first (so updates show on the next open), cache when offline.
 // Icons and manifest: cache first, refreshed in the background.
-const CACHE = 'vshape-v4';
+const CACHE = 'vshape-v5';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
