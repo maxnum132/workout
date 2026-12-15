@@ -201,6 +201,7 @@ details.how a{color:var(--accent)}
 .form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .form label{display:grid;gap:4px;font-size:12px;color:var(--muted)}
 .form input{border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:8px 10px;font-size:15px;min-width:0;width:100%}
+#ghbox input{display:block;box-sizing:border-box;border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:8px 10px;font-size:16px;width:100%;margin-top:4px}
 .btn{border:0;background:var(--accent);color:var(--accent-ink);font-weight:600;border-radius:10px;padding:10px 14px}
 .btn.ghost{background:var(--sunk);color:var(--ink)}
 .btn.small{padding:4px 10px;font-size:12px;border-radius:8px}
@@ -461,6 +462,7 @@ async function flush(col,id){
     if(db){ if(val) await db.doc(k).set(JSON.parse(JSON.stringify(val))); else await db.doc(k).delete(); }
     else lsSave();
     setStatus('ok',db?'บันทึกแล้ว':'บันทึกในเครื่องนี้');
+    ghSchedule();
   }catch(e){
     if(e&&e.code==='unavailable'){setTimeout(()=>{writing[k]=false;flush(col,id)},800+Math.random()*800);return}
     setStatus('err',e&&e.code==='quota_exceeded'?'พื้นที่เต็ม':'บันทึกไม่สำเร็จ');lsSave();
@@ -890,9 +892,10 @@ function renderHist(){
   h+='<div class="card"><h2>ประวัติการฝึก</h2>'+(list.length?list.slice(0,40).map(([k,s])=>{const p=P[s.dow];return '<button class="rowbtn" data-open="'+esc(k)+'"><div class="row"><span>'+thDate(s.date)+' · '+esc(s.pn||(p?p.short:''))+'</span><span class="r num">'+(durMin(s)?durMin(s)+' นาที · ':'')+sessionDone(s)+' เซต ›</span></div></button>'}).join(''):'<div class="empty">ยังไม่มีบันทึก เริ่มจากแท็บ "ฝึก" แล้วติ๊กเซตที่ทำเสร็จ</div>')+'</div>';
   h+=monthHtml();
   let lastBk=null;try{lastBk=localStorage.getItem('wk2-lastbackup')}catch(e){}
-  const bkOld=STANDALONE&&(!lastBk||(Date.now()-parseYmd(lastBk).getTime())>30*864e5);
-  h+='<div class="card"><h2>สำรองข้อมูล</h2>'+
-    (STANDALONE?'<p class="note" style="margin:0 0 8px">ข้อมูลเก็บอยู่ในมือถือเครื่องนี้ ถ้าล้างข้อมูลเบราว์เซอร์หรือเปลี่ยนเครื่องจะหาย สำรอง "ทั้งหมด" ไว้เดือนละครั้ง</p>':'<p class="note" style="margin:0 0 8px">CSV เปิดได้ใน Excel / Google Sheets · "ทั้งหมด" ใช้ย้ายข้อมูลไปเว็บอื่นหรือกู้คืน</p>')+
+  const autoOk=ghOn()&&!gh.cfg.hold&&gh.cfg.last&&(Date.now()-gh.cfg.last)<30*864e5;
+  const bkOld=STANDALONE&&!autoOk&&(!lastBk||(Date.now()-parseYmd(lastBk).getTime())>30*864e5);
+  h+='<div class="card"><h2>สำรองข้อมูล</h2>'+ghHtml()+
+    (STANDALONE?'<p class="note" style="margin:0 0 8px">'+(autoOk?'สำรองเป็นไฟล์ได้อีกทางด้านล่าง':'ข้อมูลเก็บอยู่ในมือถือเครื่องนี้ ถ้าล้างข้อมูลเบราว์เซอร์หรือเปลี่ยนเครื่องจะหาย เปิดสำรองอัตโนมัติด้านบน หรือสำรอง "ทั้งหมด" ไว้เดือนละครั้ง')+'</p>':'<p class="note" style="margin:0 0 8px">CSV เปิดได้ใน Excel / Google Sheets · "ทั้งหมด" ใช้ย้ายข้อมูลไปเว็บอื่นหรือกู้คืน</p>')+
     (lastBk?'<p class="note" style="margin:0 0 10px">สำรองล่าสุด: '+thDate(lastBk)+'</p>':'')+
     (bkOld?'<div class="pill hold" style="margin-bottom:10px">'+(lastBk?'ไม่ได้สำรองเกิน 30 วันแล้ว':'ยังไม่เคยสำรองข้อมูล')+'</div>':'')+
     '<div class="edbar" style="margin:0"><button class="btn" data-csv="all">ทั้งหมด (สำรอง/ย้ายเครื่อง)</button></div>'+
@@ -928,6 +931,111 @@ function monthHtml(){
   }else h+='<div class="empty">เดือนนี้ยังไม่มีบันทึกการฝึก</div>';
   return h+'</div>';
 }
+/* ---------- automatic backup to the user's own private GitHub repo ---------- */
+// repo + token live in their own key on this phone only: never in S, never in the exported file
+const GH_KEY='wk2-gh',GH_FILE='vshape-backup.json',GH_DELAY=20000;
+const gh={cfg:null,busy:false,timer:null,msg:'',err:false,remote:null};
+function ghLoad(){try{gh.cfg=JSON.parse(localStorage.getItem(GH_KEY)||'null')}catch(e){gh.cfg=null}}
+function ghSaveCfg(){try{gh.cfg?localStorage.setItem(GH_KEY,JSON.stringify(gh.cfg)):localStorage.removeItem(GH_KEY)}catch(e){}}
+const ghOn=()=>!!(gh.cfg&&gh.cfg.repo&&gh.cfg.token);
+const ghRepoPath=()=>gh.cfg.repo.split('/').map(encodeURIComponent).join('/');
+function ghFetch(path,method,body,raw){
+  const hd={'Authorization':'Bearer '+gh.cfg.token,'Accept':raw?'application/vnd.github.raw+json':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};
+  if(body)hd['Content-Type']='application/json';
+  return fetch('https://api.github.com/repos/'+ghRepoPath()+path,{method:method||'GET',headers:hd,cache:'no-store',body:body?JSON.stringify(body):undefined});
+}
+const ghErrMsg=e=>e===401?'token ใช้ไม่ได้หรือหมดอายุแล้ว · สร้าง token ใหม่แล้วเชื่อมต่ออีกครั้ง':
+  e===403?'token ไม่มีสิทธิ์เขียน · ตอนสร้าง token ต้องตั้ง Contents เป็น Read and write':
+  e===404?'ไม่เจอ repo นี้ · เช็กชื่อ repo และตอนสร้าง token ต้องเลือก repo นี้':
+  typeof e==='number'?'สำรองไม่สำเร็จ (รหัส '+e+') · จะลองใหม่รอบหน้า':'ต่อเน็ตไม่ได้ · จะลองใหม่ตอนบันทึกครั้งถัดไปหรือเปิดแอป';
+const b64=s=>{const u=new TextEncoder().encode(s);let b='';for(let i=0;i<u.length;i+=0x8000)b+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(b)};
+const hashStr=s=>{let h=5381;for(let i=0;i<s.length;i++)h=(h*33+s.charCodeAt(i))|0;return s.length+'.'+(h>>>0)};
+const ghCore=()=>JSON.stringify({sessions:S.sessions,body:S.body,config:S.config});
+const nowHM=()=>{const d=new Date();return pad(d.getHours())+':'+pad(d.getMinutes())};
+function ghShow(){const el=$('#ghbox');if(el)el.outerHTML=ghHtml()}
+// called after every local save: back up a little later, once the edits settle
+function ghSchedule(){if(!ghOn()||gh.cfg.hold)return;clearTimeout(gh.timer);gh.timer=setTimeout(()=>ghBackup(),GH_DELAY)}
+async function ghBackup(force){
+  clearTimeout(gh.timer);gh.timer=null;
+  if(!ghOn()||gh.cfg.hold||gh.busy)return;
+  const core=ghCore(),hash=hashStr(core);
+  if(!force&&hash===gh.cfg.hash)return;
+  gh.busy=true;ghShow();
+  try{
+    const content=b64(JSON.stringify({app:'vshape-log',v:1,exported:today,auto:1,sessions:S.sessions,body:S.body,config:S.config},null,1));
+    const put=sha=>ghFetch('/contents/'+GH_FILE,'PUT',Object.assign({message:'สำรอง '+today+' '+nowHM(),content},sha?{sha}:{}));
+    let r=await put(gh.cfg.sha);
+    if(r.status===409||r.status===422){ // the copy online changed since our last backup: take its current version id and write once more
+      const g=await ghFetch('/contents/'+GH_FILE);
+      r=await put(g.ok?(await g.json()).sha:null);
+    }
+    if(!r.ok)throw r.status;
+    const j=await r.json();
+    Object.assign(gh.cfg,{sha:j.content&&j.content.sha,hash,last:Date.now()});ghSaveCfg();
+    gh.err=false;gh.msg='';
+  }catch(e){gh.err=true;gh.msg=ghErrMsg(e)}
+  gh.busy=false;ghShow();
+}
+// first connect: check the repo, and never overwrite a backup that is already there (a new phone starts empty)
+async function ghConnect(repo,token){
+  repo=repo.trim().replace(/^https?:\/\/github\.com\//i,'').replace(/\.git$/,'').replace(/\/+$/,'');
+  token=token.trim();
+  if(!/^[\w.-]+\/[\w.-]+$/.test(repo)){gh.err=true;gh.msg='ใส่ชื่อ repo แบบ ชื่อบัญชี/ชื่อrepo';ghShow();return}
+  if(!token){gh.err=true;gh.msg='ยังไม่ได้ใส่ token';ghShow();return}
+  gh.cfg={repo,token};gh.busy=true;gh.msg='';gh.err=false;ghShow();
+  let fail=null;
+  try{
+    const r=await ghFetch('');
+    if(!r.ok)throw r.status;
+    const g=await ghFetch('/contents/'+GH_FILE,'GET',null,true);
+    if(g.ok){
+      let d=null;try{d=JSON.parse(await g.text())}catch(e){}
+      const m=await ghFetch('/contents/'+GH_FILE);const sha=m.ok?(await m.json()).sha:null;
+      gh.cfg.sha=sha;gh.cfg.hold=1;
+      gh.remote=d&&d.app==='vshape-log'?d:null;
+    }else if(g.status!==404)throw g.status;
+  }catch(e){fail=e}
+  gh.busy=false;
+  if(fail!=null){gh.cfg=null;gh.err=true;gh.msg=ghErrMsg(fail);ghShow();return}
+  ghSaveCfg();
+  if(gh.cfg.hold)ghShow();else ghBackup(true);
+}
+async function ghRestore(){
+  if(!ghOn())return;
+  gh.busy=true;gh.msg='';gh.err=false;ghShow();
+  try{
+    const g=await ghFetch('/contents/'+GH_FILE,'GET',null,true);
+    if(!g.ok)throw g.status;
+    let d=null;try{d=JSON.parse(await g.text())}catch(e){}
+    if(!d||d.app!=='vshape-log'){gh.err=true;gh.msg='ไฟล์สำรองออนไลน์อ่านไม่ได้'}
+    else gh.remote=d;
+  }catch(e){gh.err=true;gh.msg=e===404?'ยังไม่มีไฟล์สำรองใน repo นี้':ghErrMsg(e)}
+  gh.busy=false;ghShow();
+}
+function ghRemoteInfo(d){return 'ไฟล์สำรองออนไลน์วันที่ '+(d.exported?thDate(d.exported):'–')+': '+Object.keys(d.sessions||{}).length+' วันฝึก · '+Object.keys(d.body||{}).length+' บันทึกน้ำหนัก'}
+function ghHtml(){
+  let h='<div id="ghbox" style="margin-bottom:14px">';
+  if(!ghOn()){
+    h+='<p class="note" style="margin:0 0 8px"><b>สำรองอัตโนมัติขึ้น GitHub</b> · ใส่ชื่อ repo ส่วนตัวกับ token ครั้งเดียว แอปจะส่งไฟล์สำรองขึ้นเองทุกครั้งที่บันทึก token เก็บไว้ในเครื่องนี้เท่านั้น</p>'+
+      '<label class="note" for="ghrepo">repo (ชื่อบัญชี/ชื่อrepo)</label><input id="ghrepo" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="ชื่อบัญชี/workout-backup">'+
+      '<label class="note" for="ghtok" style="display:block;margin-top:8px">token</label><input id="ghtok" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…">'+
+      '<div class="edbar"><button class="btn" data-ghconnect'+(gh.busy?' disabled':'')+'>'+(gh.busy?'กำลังเชื่อมต่อ…':'เชื่อมต่อ')+'</button></div>';
+  }else if(gh.cfg.hold){
+    h+='<p class="note" style="margin:0 0 8px"><b>เชื่อมต่อ '+esc(gh.cfg.repo)+' แล้ว</b> · ใน repo มีไฟล์สำรองอยู่แล้ว เลือกก่อนว่าจะใช้ข้อมูลไหน ระหว่างนี้ยังไม่สำรองทับ</p>'+
+      (gh.remote?'<p class="note" style="margin:0 0 8px">'+esc(ghRemoteInfo(gh.remote))+'</p>':'')+
+      '<div class="edbar"><button class="btn" data-ghuse="remote">ดึงข้อมูลจากไฟล์นี้มาใส่เครื่อง</button><button class="btn ghost" data-ghuse="local">ใช้ข้อมูลในเครื่องนี้ส่งทับ</button></div>';
+  }else{
+    const last=gh.cfg.last?new Date(gh.cfg.last):null;
+    h+='<p class="note" style="margin:0 0 6px"><b>สำรองอัตโนมัติ: '+esc(gh.cfg.repo)+'</b></p>'+
+      '<p class="note" style="margin:0 0 8px">'+(gh.busy?'กำลังสำรอง…':last?'สำรองล่าสุด '+thDate(ymd(last))+' '+pad(last.getHours())+':'+pad(last.getMinutes()):'ยังไม่ได้สำรอง')+'</p>'+
+      (gh.remote?'<p class="note" style="margin:0 0 8px">'+esc(ghRemoteInfo(gh.remote))+' — วันที่ซ้ำกับในเครื่องจะใช้ของไฟล์</p><div class="edbar"><button class="btn" data-ghok>ยืนยันกู้คืน</button><button class="btn ghost" data-ghno>ยกเลิก</button></div>':
+      '<div class="edbar"><button class="btn ghost" data-ghnow'+(gh.busy?' disabled':'')+'>สำรองตอนนี้</button><button class="btn ghost" data-ghrestore'+(gh.busy?' disabled':'')+'>กู้คืนจาก GitHub</button><button class="btn ghost" data-ghoff>เลิกเชื่อมต่อ</button></div>');
+  }
+  if(gh.msg)h+='<div class="pill '+(gh.err?'down':'up')+'" style="margin-top:8px">'+esc(gh.msg)+'</div>';
+  return h+'</div>';
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&gh.timer)ghBackup()});
+
 /* ---------- CSV backup ---------- */
 const csvCell=v=>{const s=String(v??'');return /[",\n\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s};
 const csvRows=rows=>'﻿'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n');
@@ -1157,6 +1265,18 @@ $('#main').addEventListener('click',ev=>{
   const mn=T('[data-month]');
   if(mn){const [y,m]=st.month.split('-').map(Number);const d=new Date(y,m-1+(+mn.dataset.month),1);const k=d.getFullYear()+'-'+pad(d.getMonth()+1);if(k<=today.slice(0,7)){st.month=k;renderHist()}return}
   const cb=T('[data-csv]');if(cb){exportCsv(cb.dataset.csv);return}
+  if(T('[data-ghconnect]')){if(!gh.busy)ghConnect(($('#ghrepo')||{}).value||'',($('#ghtok')||{}).value||'');return}
+  if(T('[data-ghnow]')){ghBackup(true);return}
+  if(T('[data-ghrestore]')){ghRestore();return}
+  if(T('[data-ghno]')){gh.remote=null;ghShow();return}
+  if(T('[data-ghok]')&&gh.remote){const r=importData(gh.remote);gh.remote=null;gh.err=false;gh.msg='กู้คืนแล้ว: '+r.ns+' วันฝึก · '+r.nb+' บันทึกน้ำหนัก';renderHist();return}
+  if((v=B('data-ghuse'))&&ghOn()&&gh.cfg.hold){
+    delete gh.cfg.hold;ghSaveCfg();
+    if(v==='remote'&&gh.remote){const r=importData(gh.remote);gh.msg='ดึงข้อมูลแล้ว: '+r.ns+' วันฝึก · '+r.nb+' บันทึกน้ำหนัก · จากนี้สำรองอัตโนมัติ';gh.err=false;gh.remote=null;renderHist();ghSchedule()}
+    else{gh.remote=null;gh.msg='';renderHist();ghBackup(true)}
+    return;
+  }
+  if(T('[data-ghoff]')){gh.cfg=null;gh.remote=null;gh.msg='เลิกเชื่อมต่อแล้ว · ไฟล์สำรองใน GitHub ยังอยู่';gh.err=false;ghSaveCfg();renderHist();return}
   if(T('[data-import]')){const f=$('#impfile');if(f){f.value='';f.click()}return}
   if(T('[data-impno]')){st.imp=null;renderHist();return}
   if(T('[data-impok]')&&st.imp&&st.imp.data){const r=importData(st.imp.data);st.imp={msg:'นำเข้าแล้ว: '+r.ns+' วันฝึก · '+r.nb+' บันทึกน้ำหนัก'+(r.cfg?' · ตารางที่แก้ไว้':'')};renderHist();return}
@@ -1233,7 +1353,8 @@ $('#main').addEventListener('submit',ev=>{
   S.body[d]=Object.assign({},S.body[d]||{},v);queueSave('body',d);renderBody();
 });
 
-lsLoad();render();initDb();
+ghLoad();lsLoad();render();initDb();
+if(ghOn())setTimeout(()=>ghBackup(),4000);
 if(STANDALONE){
   try{if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{})}catch(e){}
   try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist().catch(()=>{})}catch(e){}
