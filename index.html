@@ -237,7 +237,7 @@ select{border:1px solid var(--line);background:var(--bg);border-radius:8px;paddi
 <body>
 <div class="wrap"><header>
     <div class="top">
-      <div class="brand">สมุดฝึก V-shape<small>5 วัน/สัปดาห์ · ดัมเบล + บาร์โหน + ยางยืด</small></div>
+      <div class="brand">สมุดฝึก V-shape<small id="brandsub">5 วัน/สัปดาห์ · ดัมเบล + บาร์โหน + ยางยืด</small></div>
       <div class="status" id="status"><i></i><span>กำลังโหลด…</span></div>
     </div>
     <div class="days" id="days" role="group" aria-label="เลือกวัน"></div>
@@ -990,6 +990,7 @@ function renderBody(){
 }
 let lastView='';
 function render(){
+  const bs=$('#brandsub');if(bs)bs.textContent=Object.values(P).filter(Boolean).length+' วัน/สัปดาห์ · ดัมเบล + บาร์โหน + ยางยืด';
   const view=st.date+'_'+st.dow;if(view!==lastView){st.open.clear();lastView=view}
   document.querySelectorAll('.tab').forEach(t=>t.setAttribute('aria-selected',t.dataset.tab===st.tab));
   renderDays();
