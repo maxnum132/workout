@@ -505,10 +505,11 @@ function lastFor(exId){
   return best;
 }
 // every earlier session of this exercise, newest first (deload weeks don't count as a reference)
-function histFor(exId){
+// withCur: also count today's session (used once today's sets are all ticked, so today's rating shows at once)
+function histFor(exId,withCur){
   const cur=sKey(),out=[];
   for(const [k,s] of Object.entries(S.sessions)){
-    if(k===cur||!s||s.dl||s.date>st.date)continue;
+    if((k===cur&&!withCur)||!s||s.dl||s.date>st.date)continue;
     const arr=((s.sets&&s.sets[exId])||[]).filter(x=>x&&x.d);
     if(arr.length)out.push({s,arr});
   }
@@ -526,9 +527,13 @@ function judge(e,h){
     short:reps.filter(r=>r<e.r[1]).length,
     fx:(h.s.fx&&h.s.fx[e.id])||''};
 }
-function hint(e){
-  const P_=(c,t)=>'<span class="pill '+c+'">'+t+'</span>';
-  const H=histFor(e.id);
+function hint(e,s){
+  // exam plan: maintenance only, no weight advice at all
+  if(PL.active===EXAM_ID)return '';
+  // today's sets all ticked: judge today's result (and today's rating) for next time, not last session's
+  const today=!!s&&!s.dl&&exDoneCount(s,e.id)>=e.s;
+  const P_=(c,t)=>'<span class="pill '+c+'">'+(today?'ครั้งหน้า · ':'')+t+'</span>';
+  const H=histFor(e.id,today);
   if(!H.length)return P_('new','ครั้งแรก · เริ่มเบาๆ เน้นฟอร์ม');
   const a=judge(e,H[0]),b=H[1]?judge(e,H[1]):null,c=H[2]?judge(e,H[2]):null,lo=e.r[0],hi=e.r[1];
   const half=v=>fmt(Math.max(0,Math.round(v*2)/2));
@@ -812,7 +817,7 @@ function exCard(e,n,s){
   }
   const last=lastFor(e.id);
   let h='<section class="ex'+(isDone?' complete':'')+'" data-ex="'+e.id+'" data-n="'+n+'"><div class="exh"><div class="exn">'+n+'</div><div style="flex:1;min-width:0"><h3>'+esc(e.n)+'</h3><div class="meta"><b>'+e.s+' × '+repText(e)+'</b>'+(e.w?' · เริ่ม '+esc(e.w)+' กก.':'')+(e.band?' · ยาง'+esc(e.band):'')+'</div></div>'+(isDone?'<button class="unfold" data-refold="'+e.id+'">ย่อ</button>':'')+'</div>';
-  h+=swapHtml(e)+'<div class="prev">'+(last?'ครั้งก่อน ('+shortDate(last.s.date)+'): <span class="num" style="font-size:14px;color:var(--ink)">'+(e.bw?'':esc(fmt(num(last.arr[0].w)))+' กก. × ')+last.arr.map(x=>esc(x.r||'–')).join(' · ')+'</span>':'')+hint(e)+'</div>';
+  h+=swapHtml(e)+'<div class="prev">'+(last?'ครั้งก่อน ('+shortDate(last.s.date)+'): <span class="num" style="font-size:14px;color:var(--ink)">'+(e.bw?'':esc(fmt(num(last.arr[0].w)))+' กก. × ')+last.arr.map(x=>esc(x.r||'–')).join(' · ')+'</span>':'')+hint(e,s)+'</div>';
   h+='<table class="sets"><colgroup><col class="c-n">'+(e.bw?'':'<col>')+'<col><col class="c-k"></colgroup><thead><tr><th>เซต</th>'+(e.bw?'':'<th>กก.</th>')+'<th>'+(e.u==='sec'?'วินาที':'ครั้ง')+'</th><th></th></tr></thead><tbody>';
   const rStep=e.u==='sec'?5:1;
   for(let i=0;i<e.s;i++){
@@ -823,7 +828,7 @@ function exCard(e,n,s){
       '<td>'+stp('r',x.r,lx&&lx.r||(e.u==='max'?'':e.r[1]),rStep,'numeric',e.u==='sec'?'วินาที':'จำนวนครั้ง')+'</td>'+
       '<td><button class="chk" aria-label="ทำเซต '+(i+1)+' เสร็จ" aria-pressed="'+!!x.d+'"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button></td></tr>';
   }
-  h+='</tbody></table>'+(isDone?'<div class="rate"><span>เซตสุดท้ายเป็นยังไง? ต้องกดถึงจะแนะนำให้เพิ่มน้ำหนัก · ต้องเหวี่ยงหรือโกงท่าถึงจะครบ ให้กดฝืน</span><div>'+['e','ok','h'].map(k=>'<button class="btn small'+(fx===k?'':' ghost')+'" data-rate="'+k+'" aria-pressed="'+(fx===k)+'">'+FX[k]+'</button>').join('')+'</div></div>':'')+'<details class="how"><summary>วิธีทำ</summary><p>'+esc(e.c)+'</p>'+(e.band?'<p class="note">ตัวคล้องประตู: เสียบฝั่งบานพับ ปิดประตูแล้วล็อก ยืนฝั่งที่ดึงแล้วประตูยิ่งปิดแน่น (ประตูเปิดออกไปอีกฝั่ง) · ยางเบาไปเกี่ยวเพิ่มอีกเส้นได้</p>':'')+'<p class="note">พักระหว่างเซตประมาณ '+e.rest+' วินาที</p>'+(dayInfo(st.dow,st.date).base?'<p style="margin:0 0 8px"><button class="btn small ghost" data-swap="'+(e.swapOf||e.id)+'">เปลี่ยนท่าเฉพาะวันนี้</button></p>':'')+'<a href="https://www.youtube.com/results?search_query='+encodeURIComponent(e.n.replace(/^Superset: /,'')+' form')+'" target="_blank" rel="noopener">ดูคลิปท่านี้บน YouTube ↗</a></details></section>';
+  h+='</tbody></table>'+(isDone?'<div class="rate"><span>'+(PL.active===EXAM_ID?'เซตสุดท้ายเป็นยังไง? (บันทึกไว้ดูย้อนหลัง)':'เซตสุดท้ายเป็นยังไง? ต้องกดถึงจะแนะนำให้เพิ่มน้ำหนัก · ต้องเหวี่ยงหรือโกงท่าถึงจะครบ ให้กดฝืน')+'</span><div>'+['e','ok','h'].map(k=>'<button class="btn small'+(fx===k?'':' ghost')+'" data-rate="'+k+'" aria-pressed="'+(fx===k)+'">'+FX[k]+'</button>').join('')+'</div></div>':'')+'<details class="how"><summary>วิธีทำ</summary><p>'+esc(e.c)+'</p>'+(e.band?'<p class="note">ตัวคล้องประตู: เสียบฝั่งบานพับ ปิดประตูแล้วล็อก ยืนฝั่งที่ดึงแล้วประตูยิ่งปิดแน่น (ประตูเปิดออกไปอีกฝั่ง) · ยางเบาไปเกี่ยวเพิ่มอีกเส้นได้</p>':'')+'<p class="note">พักระหว่างเซตประมาณ '+e.rest+' วินาที</p>'+(dayInfo(st.dow,st.date).base?'<p style="margin:0 0 8px"><button class="btn small ghost" data-swap="'+(e.swapOf||e.id)+'">เปลี่ยนท่าเฉพาะวันนี้</button></p>':'')+'<a href="https://www.youtube.com/results?search_query='+encodeURIComponent(e.n.replace(/^Superset: /,'')+' form')+'" target="_blank" rel="noopener">ดูคลิปท่านี้บน YouTube ↗</a></details></section>';
   return h;
 }
 function summaryHtml(){
